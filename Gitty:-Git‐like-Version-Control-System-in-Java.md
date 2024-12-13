@@ -414,8 +414,244 @@ public List<IndexEntry> readIndex() throws IOException {
     }
 
 ```
+## Tree object
 
-# Commits
+The `TreeManager` class is responsible for managing tree objects in gitty. It creates, reads, and compares tree objects to track file and directory structures in a repository.
+
+A **tree** represents the hierarchical structure of files and directories in a repository. Each entry in a tree is either:
+- A **blob** (file), identified by its SHA1 hash and file mode (`100644`).
+- Another **tree** (subdirectory), identified by its SHA1 hash and tree mode (`040000`).
+
+
+## Key Methods
+
+### `createTreeObject(List<IndexEntry> entries)`
+Creates a tree object from a list of index entries (representing files and directories).
+
+1. Groups files by their directory structure.
+2. Recursively creates tree objects starting from the root directory.
+3. Returns the SHA1 hash of the created tree object.
+
+### `writeTree(Map<String, List<IndexEntry>> directoryMap, String currentDir)`
+Handles the recursive creation of tree objects:
+- Writes blobs (files) and subtrees (directories) to a tree content stream.
+- Calls `createObject()` to store the tree and compute its SHA1 hash.
+
+### `readTree(String treeSha)`
+Reads and parses a tree object by:
+1. Decompressing the object.
+2. Parsing the file/directory entries from the tree's content.
+3. Recursively processing nested trees for directories.
+4. Returns a map of file paths to their SHA1 hashes.
+
+### `compareTrees(String currentTreeSha, String parentTreeSha)`
+Compares two tree objects to detect changes:
+- **Added files**: Files in the current tree but not in the parent tree.
+- **Deleted files**: Files in the parent tree but not in the current tree.
+- **Modified files**: Files present in both trees but with different SHA1 hashes.
+
+Returns a map with keys `"added"`, `"deleted"`, `"modified"`, and `"modifiedShas"`.
+```java
+public class TreeManager {
+    public String createTreeObject(List<IndexEntry> entries) throws IOException, NoSuchAlgorithmException {
+        // Step 1: Build directory map
+        Map<String, List<IndexEntry>> directoryMap = new HashMap<>();
+        for (IndexEntry entry : entries) {
+            String path = entry.getPath();
+            int lastSlash = path.lastIndexOf('/');
+            String directory = lastSlash == -1 ? "" : path.substring(0, lastSlash);
+            directoryMap.computeIfAbsent(directory, k -> new ArrayList<>()).add(entry);
+        }
+
+        
+        return writeTree(directoryMap, "");
+    }
+
+
+    private String writeTree(Map<String, List<IndexEntry>> directoryMap, String currentDir) throws IOException, NoSuchAlgorithmException {
+        ByteArrayOutputStream treeContent = new ByteArrayOutputStream();
+        List<IndexEntry> entries = directoryMap.getOrDefault(currentDir, new ArrayList<>());
+
+        
+        for (IndexEntry entry : entries) {
+            String fileName = entry.getPath().substring(currentDir.length() + (currentDir.isEmpty() ? 0 : 1));
+            treeContent.write(String.format("100644 %s\0", fileName).getBytes(StandardCharsets.UTF_8));
+            treeContent.write(hexToRawBytes(entry.getSha1())); // Convert hex SHA1 to raw bytes
+        }
+
+        
+        for (String dir : directoryMap.keySet()) {
+            if (dir.startsWith(currentDir) && !dir.equals(currentDir)) {
+                // Process subdirectories
+                String subDir = dir.substring(currentDir.length() + (currentDir.isEmpty() ? 0 : 1));
+                if (subDir.contains("/")) {
+                    String directSubDir = subDir.split("/")[0]; // Get the first level of the subdirectory
+                    String subTreeHash = writeTree(directoryMap, dir); // Recursively process the subdirectory
+                    treeContent.write(String.format("040000 %s\0", dir).getBytes(StandardCharsets.UTF_8));
+                    treeContent.write(hexToRawBytes(subTreeHash)); // Convert hex SHA1 to raw bytes
+                }
+            }
+        }
+
+        // Create the tree object
+        byte[] treeData = treeContent.toByteArray();
+        return createObject(treeData, "tree", true);
+    }
+
+    public Map<String, String> readTree(String treeSha) throws IOException {
+        Map<String, String> treeEntries = new HashMap<>();
+
+        File objectFile = getObjectFile(treeSha);
+        byte[] objectData = decompressObject(objectFile);
+
+        // Skip the header 
+        int headerEnd = 0;
+        while (objectData[headerEnd] != 0) {
+            headerEnd++;
+        }
+        headerEnd++; // Move past the null terminator
+
+        ByteArrayInputStream inputStream = new ByteArrayInputStream(objectData, headerEnd, objectData.length - headerEnd);
+
+        // Parse tree entries
+        while (inputStream.available() > 0) {
+            // Read the mode (e.g., 100644 or 040000)
+            StringBuilder mode = new StringBuilder();
+            while (true) {
+                int b = inputStream.read();
+                if (b == ' ') break;
+                mode.append((char) b);
+            }
+
+           
+            StringBuilder name = new StringBuilder();
+            while (true) {
+                int b = inputStream.read();
+                if (b == 0) break; // Null terminator signals end of name
+                name.append((char) b);
+            }
+
+        
+            byte[] sha1Bytes = new byte[20];
+            inputStream.read(sha1Bytes);
+            String sha1 = rawBytesToHex(sha1Bytes);
+
+            if (treeEntries.containsKey(name.toString())) {
+                continue; // Skip duplicate entries
+            }
+
+            if (mode.toString().equals("040000")) {
+                // Directory entry (tree)
+                treeEntries.put(name.toString() + "/", sha1);
+
+                
+                Map<String, String> subTreeEntries = readTree(sha1);
+                for (Map.Entry<String, String> entry : subTreeEntries.entrySet()) {
+                    // Add entries with unique names
+                    String fullPath = entry.getKey();
+                    if (!treeEntries.containsKey(fullPath)) {
+                        treeEntries.put(fullPath, entry.getValue());
+                    }
+                }
+            } else if (mode.toString().equals("100644")) {
+                // File entry (blob)
+                treeEntries.put(name.toString(), sha1);
+            }
+        }
+        return treeEntries;
+    }
+
+
+
+    public Map<String, List<String>> compareTrees(String currentTreeSha, String parentTreeSha) throws IOException {
+        Map<String, String> currentTree = readTree(currentTreeSha);
+        Map<String, String> parentTree = parentTreeSha != null ? readTree(parentTreeSha) : new HashMap<>();
+
+
+        List<String> addedFiles = new ArrayList<>();
+        List<String> deletedFiles = new ArrayList<>();
+        List<String> modifiedFiles = new ArrayList<>();
+        List<String> modifiedFilesShas = new ArrayList<>();
+
+        
+        for (String filePath : currentTree.keySet()) {
+            if (!filePath.contains("/")){
+                if (!parentTree.containsKey(filePath)) {
+                    addedFiles.add(filePath);
+                } else {
+                    // Check if the file has been modified (compare SHA1)
+                    String currentSha1 = currentTree.get(filePath);
+                    String parentSha1 = parentTree.get(filePath);
+                    if (!currentSha1.equals(parentSha1)) {
+                        modifiedFiles.add(filePath);
+                        modifiedFilesShas.add(currentSha1);
+                        modifiedFilesShas.add(parentSha1);
+                    }
+                }
+        }
+        }
+
+        // Detect deleted files
+        for (String filePath : parentTree.keySet()) {
+            if (!currentTree.containsKey(filePath)) {
+                deletedFiles.add(filePath);
+            }
+        }
+
+       
+        Map<String, List<String>> changes = new HashMap<>();
+        changes.put("added", addedFiles);
+        changes.put("deleted", deletedFiles);
+        changes.put("modified", modifiedFiles);
+        changes.put("modifiedShas",modifiedFilesShas);
+
+        return changes;
+    }
+
+
+
+   
+    File getObjectFile(String sha) {
+        String dir = sha.substring(0, 2);
+        String file = sha.substring(2);
+        return new File(".gitty/objects/" + dir + "/" + file);
+    }
+    private String rawBytesToHex(byte[] sha1Bytes) {
+        StringBuilder hexString = new StringBuilder();
+        for (byte b : sha1Bytes) {
+            hexString.append(String.format("%02x", b));
+        }
+        return hexString.toString();
+    }
+
+    // Utility to decompress Git objects (zlib)
+    private byte[] decompressObject(File objectFile) throws IOException {
+        try (FileInputStream fis = new FileInputStream(objectFile);
+             InflaterInputStream inflater = new InflaterInputStream(fis);
+             ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
+            byte[] temp = new byte[1024];
+            int len;
+            while ((len = inflater.read(temp)) != -1) {
+                buffer.write(temp, 0, len);
+            }
+            return buffer.toByteArray();
+        }
+    }
+    private byte[] hexToRawBytes(String hex) {
+        int length = hex.length();
+        byte[] rawBytes = new byte[length / 2];
+        for (int i = 0; i < length; i += 2) {
+            rawBytes[i / 2] = (byte) ((Character.digit(hex.charAt(i), 16) << 4) + Character.digit(hex.charAt(i + 1), 16));
+        }
+        return rawBytes;
+    }
+
+}
+```
+
+
+
+## Commits
 
 The `CommitManager` class is responsible for managing and creating commits within gitty. It facilitates creating, reading, and traversing commits, and ensures the repository's state is properly updated during commit operations. 
 
@@ -453,25 +689,7 @@ The `CommitManager` class is responsible for managing and creating commits withi
    - For each commit, it prints details such as the SHA, author, date, and commit message.
    - The chain is traversed via parent SHAs, stopping when no further parent is available.
 
-## Additional Details
-- **Commit Structure:**
-  - Each commit references a tree object that captures the file state and optionally links to a parent commit.
-  - Commits are uniquely identified by their SHA hash, ensuring immutability and traceability.
-
-- **Metadata:**
-  - Timestamps are recorded in UNIX time format.
-  - Commit messages capture the intent or summary of changes.
-
-- **Branch Management:**
-  - Commit updates are reflected in branch reference files, enabling branch-specific histories.
-
-### Example Workflow
-1. Stage changes in the working directory.
-2. Invoke `writeCommit` with a message, author information, and the parent commit SHA.
-3. The changes are saved, and the branch reference is updated.
-4. Use `viewCommitHistory` to see the commit chain and details.
-
-This class implements foundational commit management similar to Git's architecture, ensuring a robust and reliable repository state.
+This class implements foundational commit management.
 ```java
 public class CommitManager {
     public String writeCommit(String commitMessage, List<IndexEntry> entries, String authorName, String authorEmail, String parentSha)
@@ -498,7 +716,6 @@ public class CommitManager {
         String branchPath = headContent.substring(5); 
         File branchFile = new File(".gitty/" + branchPath);
 
-        // Step 6: Ensure the branch file exists (handle first commit)
         if (!branchFile.exists()) {
             branchFile.getParentFile().mkdirs();
             branchFile.createNewFile();
@@ -512,7 +729,7 @@ public class CommitManager {
         }
 
 
-        // Step 2: Gather commit metadata
+       
         long timestamp = System.currentTimeMillis() / 1000L; // Unix timestamp
         String timezoneOffset = "+0000"; // Use UTC for simplicity
 
@@ -528,13 +745,13 @@ public class CommitManager {
                 .append(timestamp).append(" ").append(timezoneOffset).append("\n\n");
         commitContent.append(commitMessage).append("\n");
 
-        // Step 4: Write the commit object
+        
         byte[] commitData = commitContent.toString().getBytes(StandardCharsets.UTF_8);
         String commitSha = GitObject.createObject(commitData, "commit", true); // Save commit to .git/objects
 
 
 
-        // Step 7: Write the new commit SHA to the branch file
+        
         Files.writeString(branchFile.toPath(), commitSha);
 
 
@@ -580,7 +797,7 @@ public class CommitManager {
         }
         String contentWithoutHeader = commitContent.substring(headerEnd + 1);
 
-        // Step 4: Parse the commit content
+        
         String[] lines = contentWithoutHeader.split("\n");
         String treeSha = null;
         List<String> parentShas = new ArrayList<>();
@@ -607,12 +824,12 @@ public class CommitManager {
 
         String message = messageBuilder.toString().trim();
 
-        // Step 5: Return the Commit object
+        
         return new Commit(treeSha, parentShas, author, committer, message);
     }
 
     public String getLatestCommitSha() throws IOException {
-        // Step 1: Read the HEAD file
+       
         File headFile = new File(".gitty/HEAD");
         if (!headFile.exists()) {
             throw new IOException("No .gitty repository found. Are you inside a repository?");
@@ -623,7 +840,7 @@ public class CommitManager {
             throw new IOException("HEAD does not point to a valid branch reference.");
         }
 
-        // Step 2: Determine the branch reference
+        
         String branchPath = headContent.substring(5);
         File branchFile = new File(".gitty/" + branchPath);
 
@@ -638,7 +855,7 @@ public class CommitManager {
 
 
     public void viewCommitHistory() throws IOException {
-        // Step 1: Read the current HEAD
+        
         String headRef = Files.readString(new File(".gitty/HEAD").toPath()).trim();
         String currentCommitSha;
 
@@ -687,7 +904,233 @@ public class CommitManager {
 ```
 
 
+### Branch
+## BranchManager Class Documentation
 
+### createBranch Method
+Creates a new branch in the repository, pointing to the same commit as the current HEAD. If the branch already exists, it prints a message and does nothing.
+
+```java
+public void createBranch(String branchName) throws IOException {
+    // Get the current HEAD reference
+    File headFile = new File(".gitty/HEAD");
+    if (!headFile.exists()) {
+        throw new IOException("No .gitty directory found. Are you inside a repository?");
+    }
+
+    // Read the current HEAD content
+    String currentHead = Files.readString(headFile.toPath()).trim();
+    System.out.println("current head 1" + currentHead);
+
+    // If HEAD points to a branch, resolve the commit hash
+    if (currentHead.startsWith("ref: ")) {
+        String branchPath = currentHead.substring(5); // Remove "ref: " prefix
+        File branchFile = new File(".gitty/" + branchPath);
+        if (!branchFile.exists()) {
+            throw new IOException("Current branch reference does not exist: " + branchPath);
+        }
+        currentHead = Files.readString(branchFile.toPath()).trim(); // Read the commit hash
+    }
+
+    // Create the new branch file in .git/refs/heads
+    File newBranchFile = new File(".gitty/refs/heads/" + branchName);
+    if (newBranchFile.exists()) {
+        System.out.println("Branch " + branchName + " already exists.");
+        return;
+    }
+    // Write the commit hash to the new branch file
+    newBranchFile.getParentFile().mkdirs(); // Ensure parent directory exists
+    System.out.println("current head" + currentHead);
+    System.out.println("current head" + newBranchFile.toPath());
+    Files.writeString(newBranchFile.toPath(), currentHead); // Write the commit hash
+    System.out.println("Branch " + branchName + " created, pointing to commit " + currentHead + ".");
+}
+```
+
+### switchBranch Method
+Switches to an existing branch by updating the HEAD file to point to the specified branch. If the branch doesn't exist, it throws an error.
+```java
+public void switchBranch(String branchName) throws IOException {
+    // Step 1: Verify if the branch exists
+    File branchFile = new File(".gitty/refs/heads/" + branchName);
+    if (!branchFile.exists()) {
+        throw new IOException("Branch " + branchName + " does not exist.");
+    }
+
+    // Step 2: Read the commit hash the branch points to
+    String branchCommitHash = Files.readString(branchFile.toPath()).trim();
+
+    // Step 3: Update the HEAD file to point to the new branch
+    File headFile = new File(".gitty/HEAD");
+    if (!headFile.exists()) {
+        throw new IOException("No .gitty directory found. Are you inside a repository?");
+    }
+
+    String newHeadContent = "ref: refs/heads/" + branchName;
+    Files.writeString(headFile.toPath(), newHeadContent);
+
+    System.out.println("Switched to branch '" + branchName + "'.");
+    System.out.println("Branch now points to commit " + branchCommitHash + ".");
+}
+```
+
+## Merge branch
+## BranchMerger Class Documentation
+
+### mergeBranch Method
+Merges the specified branch into the current branch. It performs conflict detection and creates a new merge commit if no conflicts are found.
+
+```java
+public void mergeBranch(String branchName) throws IOException, NoSuchAlgorithmException {
+    // Step 1: Ensure the branch exists
+    File branchFile = new File(".gitty/refs/heads/" + branchName);
+    if (!branchFile.exists()) {
+        throw new IOException("Branch " + branchName + " does not exist.");
+    }
+
+    // Step 2: Get the current branch's HEAD SHA
+    File headFile = new File(".gitty/HEAD");
+    if (!headFile.exists()) {
+        throw new IOException("No .gitty directory found. Are you inside a repository?");
+    }
+
+    String currentBranchRef = Files.readString(headFile.toPath()).trim();
+    if (!currentBranchRef.startsWith("ref: ")) {
+        throw new IOException("HEAD is not pointing to a branch.");
+    }
+
+    String currentBranch = currentBranchRef.substring(5); // Remove "ref: "
+    File currentBranchFile = new File(".gitty/" + currentBranch);
+    if (!currentBranchFile.exists()) {
+        throw new IOException("Current branch reference does not exist.");
+    }
+    String currentHeadSha = Files.readString(currentBranchFile.toPath()).trim();
+
+    // Step 3: Get the target branch's HEAD SHA
+    String targetHeadSha = Files.readString(branchFile.toPath()).trim();
+
+    // Step 4: Detect conflicting changes (basic conflict detection)
+    List<String> conflicts = detectConflicts(currentHeadSha, targetHeadSha);
+    if (!conflicts.isEmpty()) {
+        System.out.println("Merge aborted: Conflicting changes detected in the following files:");
+        for (String conflict : conflicts) {
+            System.out.println(" - " + conflict);
+        }
+        return;
+    }
+
+    // Step 5: Create a new merge commit
+    List<String> parentShas = new ArrayList<>();
+    parentShas.add(currentHeadSha); // Current branch's HEAD
+    parentShas.add(targetHeadSha);  // Target branch's HEAD
+
+    // Dummy commit message for simplicity
+    String mergeMessage = "Merge branch '" + branchName + "' into " + currentBranch;
+    String authorName = "Default Author";
+    String authorEmail = "default@example.com";
+
+    String newCommitSha = new CommitManager().writeCommit(mergeMessage, Collections.emptyList(), authorName, authorEmail, String.join(" ", parentShas));
+
+    // Step 6: Update the current branch to point to the new commit
+    Files.writeString(currentBranchFile.toPath(), newCommitSha);
+    String currentBranchName =  currentBranch.substring(11);
+    System.out.println("Merged branch '" + branchName + "' into '" + currentBranchName + "'. New commit: " + newCommitSha);
+}
+```
+
+### detectConflicts Method
+Detects conflicts between the current branch and the target branch by comparing file content hashes in both branches' commit trees.
+
+```java
+private List<String> detectConflicts(String currentHeadSha, String targetHeadSha) throws IOException {
+    CommitManager commitManager = new CommitManager();
+
+    // Load the commits
+    Commit currentCommit = commitManager.readCommit(currentHeadSha);
+    Commit targetCommit = commitManager.readCommit(targetHeadSha);
+
+    // Load the trees
+    TreeManager treeManager = new TreeManager();
+    Map<String, String> currentTree = treeManager.readTree(currentCommit.getTreeSha());
+    Map<String, String> targetTree = treeManager.readTree(targetCommit.getTreeSha());
+
+    // Detect conflicting files
+    List<String> conflicts = new ArrayList<>();
+    for (String filePath : currentTree.keySet()) {
+        if (targetTree.containsKey(filePath)) {
+            String currentFileSha = currentTree.get(filePath);
+            String targetFileSha = targetTree.get(filePath);
+            if (!currentFileSha.equals(targetFileSha)) {
+                conflicts.add(filePath); // File exists in both trees with different content
+            }
+        }
+    }
+
+    return conflicts;
+}
+```
+
+### clone repository
+
+Clones the repository to a specified target path by copying files from the latest commit's tree. It identifies paths and files, then copies the relevant files to the target location, maintaining the directory structure.
+
+```java
+public void cloneRepo(String targetPath) throws IOException {
+
+    CommitManager commitManager = new CommitManager();
+    String commitSha = commitManager.getLatestCommitSha();
+
+    // Read commit to get tree
+    Commit commit = commitManager.readCommit(commitSha);
+    String tree = commit.getTreeSha();
+
+    TreeManager treeManager = new TreeManager();
+    Map<String, String> treeEntries = treeManager.readTree(tree);
+    Set<String> paths = new HashSet<>();
+    Set<String> files = new HashSet<>();
+
+    // Separate paths and files
+    for (String filePath : treeEntries.keySet()) {
+        if (filePath.endsWith("/")) {
+            paths.add(filePath);
+        } else {
+            files.add(filePath);
+        }
+    }
+
+    // Construct full paths for files
+    Set<String> fullPaths = new HashSet<>();
+    for (String path : paths) {
+        File directory = new File(path);
+        if (directory.exists() && directory.isDirectory()) {
+            for (String file : files) {
+                // Check if the file exists in the directory
+                File potentialFile = new File(directory, file);
+                if (potentialFile.exists()) {
+                    // Construct the full path
+                    fullPaths.add(potentialFile.getPath());
+                }
+            }
+        }
+    }
+
+    // Clone files to target path
+    for (String fullPath : fullPaths) {
+        File sourceFile = new File(fullPath);
+        // Determine the relative path from the original structure
+        String relativePath = sourceFile.getParentFile().getPath().replace(File.separator, "/");
+        String targetFilePath = targetPath + "/" + relativePath + "/" + sourceFile.getName();
+
+        // Create directories in the target path
+        File targetFile = new File(targetFilePath);
+        targetFile.getParentFile().mkdirs();
+
+        Files.copy(sourceFile.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    System.out.println("Files cloned successfully to: " + targetPath);
+}
+```
 
 # Testing
 # Limitations
