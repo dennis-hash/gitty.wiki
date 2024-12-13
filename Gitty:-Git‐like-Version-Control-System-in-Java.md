@@ -188,6 +188,233 @@ public class Main {
 }
 
 ```
+### Create Object
+### Create Object
+### Create Object
+The createObject method is a core utility for generating and storing blob, tree, and commit objects in Gitty's .gitty directory. These objects represent the fundamental building blocks of version control. Here's a brief overview:
+
+
+### Staging Area 
+
+Staging is a critical step in version control systems like Git. It acts as an intermediate area where changes are prepared before committing them to the repository's history.
+
+---
+
+### What It Is
+- A **staging area** (or index) keeps track of changes (added, modified, or deleted files) that are ready to be committed.
+- It enables users to organize and review updates before they are finalized.
+
+---
+
+### Why We Need It
+- To manage **partial commits**, allowing users to commit specific changes from a file or a set of files.
+- To ensure that only **intended changes** are included in the commit.
+- To **reduce errors** by providing a way to review changes before adding them permanently.
+
+---
+
+### Code Overview: `IndexManager`
+The `IndexManager` class facilitates managing the `.gitty/index` file, which serves as the staging area. It enables adding files to the index, reading existing entries, and writing updates to the index file.
+
+---
+
+### Methods
+
+#### 1. `addFilesToIndex(List<File> files)`
+- **Purpose**: Adds specified files to the staging area by creating blob objects for them and updating their metadata in the index.
+
+- **Key Steps**:
+  1. Reads the current index entries (`readIndex()`).
+  2. Creates a map of existing entries for quick lookup.
+  3. For each file:
+     - Reads the file's content.
+     - Creates a blob object using `createObject`.
+     - Updates or adds the file's entry in the index.
+  4. Writes updated entries back to the index (`writeIndex()`).
+
+```java
+public void addFilesToIndex(List<File> files) throws IOException, NoSuchAlgorithmException {
+        List<IndexEntry> entries = readIndex();
+
+        // Map existing entries for quick lookup by path
+        Map<String, IndexEntry> entriesByPath = new HashMap<>();
+        for (IndexEntry entry : entries) {
+            entriesByPath.put(entry.getPath(), entry);
+        }
+
+        for (File file : files) {
+            byte[] data = FileUtils.readFile(file);
+            long currentTime = System.currentTimeMillis();
+
+            String sha1 = createObject(data, "blob", true);
+            // Check if the file is already in the index
+            IndexEntry existingEntry = entriesByPath.get(file.getPath());
+            if (existingEntry != null) {
+                existingEntry.setSha1(sha1);
+                existingEntry.setModifiedTime(currentTime);
+                existingEntry.setSize(file.length());
+            } else {
+                IndexEntry newEntry = new IndexEntry(
+                        file.getPath(),
+                        sha1,
+                        currentTime,
+                        file.length()
+                );
+                entries.add(newEntry);
+                entriesByPath.put(file.getPath(), newEntry);
+            }
+        }
+
+        writeIndex(entries);
+    }
+
+```
+
+---
+
+#### 2. `readIndex()`
+- **Purpose**: Reads and parses the `.gitty/index` file, returning a list of `IndexEntry` objects representing the staged files.
+
+- **Key Steps**:
+  1. Validates the index file's checksum to ensure integrity.
+  2. Parses the header (signature, version, and entry count).
+  3. Iterates through and decodes each entry:
+     - Reads metadata (e.g., size, SHA-1 hash) and file paths.
+     - Skips padding for alignment.
+  4. Returns the list of index entries.
+```java
+public List<IndexEntry> readIndex() throws IOException {
+        File indexFile = new File(".gitty/index");
+        if (!indexFile.exists()) {
+            return new ArrayList<>(); // Return an empty list if the index file doesn't exist
+        }
+
+        try (FileInputStream fis = new FileInputStream(indexFile)) {
+            byte[] data = fis.readAllBytes();
+
+            // Validate checksum (last 20 bytes are SHA-1 hash of the rest)
+            byte[] content = Arrays.copyOf(data, data.length - 20);
+            byte[] expectedChecksum = Arrays.copyOfRange(data, data.length - 20, data.length);
+            byte[] actualChecksum = HashUtils.computeSHA1Bytes(content);
+
+            if (!Arrays.equals(expectedChecksum, actualChecksum)) {
+                throw new IOException("Invalid index checksum");
+            }
+
+            // Parse header
+            ByteBuffer buffer = ByteBuffer.wrap(content);
+            buffer.order(ByteOrder.BIG_ENDIAN);
+
+            byte[] signature = new byte[4];
+            buffer.get(signature);
+            if (!Arrays.equals(signature, "DIRC".getBytes(StandardCharsets.UTF_8))) {
+                throw new IOException("Invalid index signature");
+            }
+
+            int version = buffer.getInt();
+            if (version != 2) {
+                throw new IOException("Unsupported index version: " + version);
+            }
+
+            int numEntries = buffer.getInt();
+            List<IndexEntry> entries = new ArrayList<>();
+
+            // Parse entries
+            for (int i = 0; i < numEntries; i++) {
+                long mtimeSec = buffer.getInt() & 0xFFFFFFFFL;
+                long mtimeNano = buffer.getInt() & 0xFFFFFFFFL; // Unused, but aligned with written structure
+                buffer.getInt(); // Skip dev (placeholder)
+                buffer.getInt(); // Skip ino (placeholder)
+                buffer.getInt(); // Skip mode (placeholder)
+                buffer.getInt(); // Skip uid (placeholder)
+                buffer.getInt(); // Skip gid (placeholder)
+                long size = buffer.getInt() & 0xFFFFFFFFL;
+                byte[] sha1 = new byte[20];
+                buffer.get(sha1);
+                buffer.getShort(); // Skip flags (placeholder)
+
+                // Read variable-length path
+                StringBuilder pathBuilder = new StringBuilder();
+                while (true) {
+                    byte b = buffer.get();
+                    if (b == 0) break; // Null-terminator
+                    pathBuilder.append((char) b);
+                }
+                String path = pathBuilder.toString();
+
+                // Skip padding
+                int entryLength = ((62 + path.length() + 8) / 8) * 8;
+                int paddingLength = entryLength - (62 + path.length());
+                buffer.position(buffer.position() + paddingLength);
+
+                entries.add(new IndexEntry(path, bytesToHex(sha1), mtimeSec, size));
+            }
+
+            return entries;
+        }
+    }
+```
+
+---
+
+#### 3. `writeIndex(List<IndexEntry> entries)`
+- **Purpose**: Writes the current state of the index to the `.gitty/index` file.
+
+- **Key Steps**:
+  1. Writes the header (signature, version, and entry count).
+  2. Iterates through each entry:
+     - Writes metadata (e.g., size, modified time, SHA-1 hash).
+     - Appends the file path and aligns entries with padding.
+  3. Computes and appends a checksum for data integrity.
+  4. Saves the byte data to the index file.
+
+```java
+    private void writeIndex(List<IndexEntry> entries) throws IOException {
+        File indexFile = new File(".gitty/index");
+
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
+             FileOutputStream fos = new FileOutputStream(indexFile)) {
+
+            // Write header
+            baos.write("DIRC".getBytes(StandardCharsets.UTF_8)); // Signature
+            baos.write(intToBytes(2)); 
+            baos.write(intToBytes(entries.size())); 
+
+            // Write entries
+            for (IndexEntry entry : entries) {
+                baos.write(intToBytes((int) (entry.getModifiedTime() / 1000)));
+                baos.write(intToBytes((int) (entry.getModifiedTime() % 1000))); 
+                baos.write(intToBytes(0)); // dev 
+                baos.write(intToBytes(0)); // ino 
+                baos.write(intToBytes(0)); // mode 
+                baos.write(intToBytes(0)); // uid 
+                baos.write(intToBytes(0)); // gid 
+                baos.write(intToBytes((int) entry.getSize())); 
+                baos.write(hexToBytes(entry.getSha1())); 
+                baos.write(shortToBytes(0)); 
+
+                // Write path
+                baos.write(entry.getPath().getBytes(StandardCharsets.UTF_8));
+                baos.write(0); // Null-terminator for path
+
+                // Add padding
+                int entryLength = ((62 + entry.getPath().length() + 8) / 8) * 8;
+                int paddingLength = entryLength - (62 + entry.getPath().length());
+                baos.write(new byte[paddingLength]); // Write padding as zeros
+            }
+
+            // Compute checksum
+            byte[] content = baos.toByteArray();
+            byte[] checksum = HashUtils.computeSHA1Bytes(content);
+            baos.write(checksum);
+
+            // Write all data to the file
+            fos.write(baos.toByteArray());
+        }
+    }
+
+```
+
 
 
 
