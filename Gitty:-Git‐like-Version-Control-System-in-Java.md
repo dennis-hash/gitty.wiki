@@ -893,9 +893,6 @@ public void switchBranch(String branchName) throws IOException {
 }
 ```
 
-## Merge branch
-## BranchMerger Class Documentation
-
 ### mergeBranch Method
 Merges the specified branch into the current branch. It performs conflict detection and creates a new merge commit if no conflicts are found.
 
@@ -1138,20 +1135,4 @@ We can view  differences between two branches using the `diffs` command.
 ## Merge branches
 
 ## Clone
-
-
-
-
-
-
-
-
-
-
-
-
-
-# Limitations
-
-
-Command list th
+To clone a gitty repositoey, use command `clone <target path>`
