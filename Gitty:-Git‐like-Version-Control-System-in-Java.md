@@ -1,5 +1,6 @@
 # Introduction
-**Problem Statement **
+
+###**Problem Statement**
 Modern software development relies heavily on version control systems to manage and track changes in code. Inspired by Git, this project implements a simplified distributed source control system called Gitty, which provides foundational features like initializing a repository, staging files, making commits, viewing commit history, creating branches, and merging changes.
 
 **Objective**
