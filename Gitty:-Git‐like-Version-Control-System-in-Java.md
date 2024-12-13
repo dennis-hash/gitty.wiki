@@ -415,6 +415,277 @@ public List<IndexEntry> readIndex() throws IOException {
 
 ```
 
+# Commits
+
+The `CommitManager` class is responsible for managing and creating commits within gitty. It facilitates creating, reading, and traversing commits, and ensures the repository's state is properly updated during commit operations. 
+
+## Key Responsibilities and Processes
+
+### 1. **Writing a Commit**
+   - **Preparing the Commit:**
+     - The `writeCommit` method creates a tree object from the current working index using the `TreeManager`.
+     - It compares the new tree with the previous commit's tree (if available) to identify added, modified, or deleted files.
+     - Metadata such as the author's name, email, and timestamp are recorded.
+
+   - **Commit Content:**
+     - The commit includes:
+       - The SHA of the tree object representing the current file state.
+       - A reference to the parent commit (if it exists).
+       - The commit message and metadata about the author and committer.
+
+   - **Storing the Commit:**
+     - The commit is serialized and saved as a Git object within the `.gitty/objects` directory.
+     - The branch's reference file (e.g., `refs/heads/main`) is updated to point to the new commit SHA.
+
+   - **Output:**
+     - If no changes are detected in the working directory (e.g., no modified, added, or deleted files), a message indicates the working tree is clean.
+     - Otherwise, the new commit details, including added, deleted, or modified files, are displayed.
+
+### 2. **Reading a Commit**
+   - The `readCommit` method retrieves a commit object from the `.gitty/objects` directory.
+   - The commit data is decompressed, parsed, and returned as a `Commit` object. This includes the commit tree SHA, parent SHAs, author, committer, and message.
+
+### 3. **Retrieving the Latest Commit**
+   - The `getLatestCommitSha` method reads the current branch reference from `.gitty/HEAD` and retrieves the latest commit SHA from the branch file.
+
+### 4. **Viewing Commit History**
+   - The `viewCommitHistory` method iterates through the commit chain starting from the latest commit.
+   - For each commit, it prints details such as the SHA, author, date, and commit message.
+   - The chain is traversed via parent SHAs, stopping when no further parent is available.
+
+## Additional Details
+- **Commit Structure:**
+  - Each commit references a tree object that captures the file state and optionally links to a parent commit.
+  - Commits are uniquely identified by their SHA hash, ensuring immutability and traceability.
+
+- **Metadata:**
+  - Timestamps are recorded in UNIX time format.
+  - Commit messages capture the intent or summary of changes.
+
+- **Branch Management:**
+  - Commit updates are reflected in branch reference files, enabling branch-specific histories.
+
+### Example Workflow
+1. Stage changes in the working directory.
+2. Invoke `writeCommit` with a message, author information, and the parent commit SHA.
+3. The changes are saved, and the branch reference is updated.
+4. Use `viewCommitHistory` to see the commit chain and details.
+
+This class implements foundational commit management similar to Git's architecture, ensuring a robust and reliable repository state.
+```java
+public class CommitManager {
+    public String writeCommit(String commitMessage, List<IndexEntry> entries, String authorName, String authorEmail, String parentSha)
+            throws IOException, NoSuchAlgorithmException {
+
+        TreeManager treeManager = new TreeManager();
+        // Create the tree object
+        String treeSha = treeManager.createTreeObject(entries);
+
+        
+        Commit commit = readCommit(parentSha);
+        Map<String, List<String>> changes = treeManager.compareTrees(treeSha,commit.getTreeSha());
+        
+        File headFile = new File(".gitty/HEAD");
+        if (!headFile.exists()) {
+            throw new IOException("No .gitty repository found. Are you inside a repository?");
+        }
+
+        String headContent = Files.readString(headFile.toPath()).trim();
+        if (!headContent.startsWith("ref: ")) {
+            throw new IOException("HEAD does not point to a valid branch reference.");
+        }
+
+        String branchPath = headContent.substring(5); 
+        File branchFile = new File(".gitty/" + branchPath);
+
+        // Step 6: Ensure the branch file exists (handle first commit)
+        if (!branchFile.exists()) {
+            branchFile.getParentFile().mkdirs();
+            branchFile.createNewFile();
+        }
+        String branchName = branchPath.replace("refs/heads/", "");
+
+        if(changes.get("added").isEmpty() && changes.get("deleted").isEmpty() && changes.get("modified").isEmpty()){
+            System.out.println("On branch:"+branchName);
+            System.out.println("nothing to commit, working tree clean");
+            return "";
+        }
+
+
+        // Step 2: Gather commit metadata
+        long timestamp = System.currentTimeMillis() / 1000L; // Unix timestamp
+        String timezoneOffset = "+0000"; // Use UTC for simplicity
+
+    
+        StringBuilder commitContent = new StringBuilder();
+        commitContent.append("tree ").append(treeSha).append("\n");
+        if (parentSha != null && !parentSha.isEmpty()) {
+            commitContent.append("parent ").append(parentSha).append("\n");
+        }
+        commitContent.append("author ").append(authorName).append(" <").append(authorEmail).append("> ")
+                .append(timestamp).append(" ").append(timezoneOffset).append("\n");
+        commitContent.append("committer ").append(authorName).append(" <").append(authorEmail).append("> ")
+                .append(timestamp).append(" ").append(timezoneOffset).append("\n\n");
+        commitContent.append(commitMessage).append("\n");
+
+        // Step 4: Write the commit object
+        byte[] commitData = commitContent.toString().getBytes(StandardCharsets.UTF_8);
+        String commitSha = GitObject.createObject(commitData, "commit", true); // Save commit to .git/objects
+
+
+
+        // Step 7: Write the new commit SHA to the branch file
+        Files.writeString(branchFile.toPath(), commitSha);
+
+
+
+        System.out.println( "[" + branchName + (parentSha == null ? " (root-commit)" : "") + " " + commitSha.substring(0, 7) + "] " + commitMessage);
+        System.out.println("Added files: " + changes.get("added"));
+        System.out.println("Deleted files: " + changes.get("deleted"));
+        System.out.println("Modifies files: " + changes.get("modified"));
+        return  commitSha;
+    }
+
+
+    public Commit readCommit(String commitSha) throws IOException {
+        // Locate the commit object
+        String objectPath = ".gitty/objects/" + commitSha.substring(0, 2) + "/" + commitSha.substring(2);
+        File commitFile = new File(objectPath);
+
+        if (!commitFile.exists()) {
+            throw new FileNotFoundException("Commit object not found: " + commitSha);
+        }
+
+        
+        byte[] compressedData = Files.readAllBytes(commitFile.toPath());
+        ByteArrayInputStream bais = new ByteArrayInputStream(compressedData);
+        InflaterInputStream inflater = new InflaterInputStream(bais);
+        ByteArrayOutputStream decompressedData = new ByteArrayOutputStream();
+
+        int bytesRead;
+        byte[] buffer = new byte[1024];
+        while ((bytesRead = inflater.read(buffer)) != -1) {
+            decompressedData.write(buffer, 0, bytesRead);
+        }
+        inflater.close();
+
+        
+        byte[] rawContent = decompressedData.toByteArray();
+        String commitContent = new String(rawContent, StandardCharsets.UTF_8);
+
+        // Strip off the header 
+        int headerEnd = commitContent.indexOf('\0');
+        if (headerEnd == -1) {
+            throw new IOException("Invalid commit object format.");
+        }
+        String contentWithoutHeader = commitContent.substring(headerEnd + 1);
+
+        // Step 4: Parse the commit content
+        String[] lines = contentWithoutHeader.split("\n");
+        String treeSha = null;
+        List<String> parentShas = new ArrayList<>();
+        String author = null;
+        String committer = null;
+        StringBuilder messageBuilder = new StringBuilder();
+        boolean isMessage = false;
+
+        for (String line : lines) {
+            if (line.startsWith("tree ")) {
+                treeSha = line.substring(5).trim();
+            } else if (line.startsWith("parent ")) {
+                parentShas.add(line.substring(7).trim());
+            } else if (line.startsWith("author ")) {
+                author = line.substring(7).trim();
+            } else if (line.startsWith("committer ")) {
+                committer = line.substring(10).trim();
+            } else if (line.isEmpty()) {
+                isMessage = true; // Start capturing the commit message
+            } else if (isMessage) {
+                messageBuilder.append(line).append("\n");
+            }
+        }
+
+        String message = messageBuilder.toString().trim();
+
+        // Step 5: Return the Commit object
+        return new Commit(treeSha, parentShas, author, committer, message);
+    }
+
+    public String getLatestCommitSha() throws IOException {
+        // Step 1: Read the HEAD file
+        File headFile = new File(".gitty/HEAD");
+        if (!headFile.exists()) {
+            throw new IOException("No .gitty repository found. Are you inside a repository?");
+        }
+
+        String headContent = Files.readString(headFile.toPath()).trim();
+        if (!headContent.startsWith("ref: ")) {
+            throw new IOException("HEAD does not point to a valid branch reference.");
+        }
+
+        // Step 2: Determine the branch reference
+        String branchPath = headContent.substring(5);
+        File branchFile = new File(".gitty/" + branchPath);
+
+        if (!branchFile.exists()) {
+            return null;
+        }
+
+        String latestCommitSha = Files.readString(branchFile.toPath()).trim();
+        return latestCommitSha.isEmpty() ? null : latestCommitSha;
+    }
+
+
+
+    public void viewCommitHistory() throws IOException {
+        // Step 1: Read the current HEAD
+        String headRef = Files.readString(new File(".gitty/HEAD").toPath()).trim();
+        String currentCommitSha;
+
+        if (headRef.startsWith("ref: ")) {
+            
+            String branchRef = headRef.substring(5);
+            currentCommitSha = Files.readString(new File(".gitty/" + branchRef).toPath()).trim();
+        } else {
+           
+            currentCommitSha = headRef;
+        }
+
+       
+        System.out.println("Commit history:");
+        while (currentCommitSha != null && !currentCommitSha.isEmpty()) {
+            Commit commit = readCommit(currentCommitSha);
+
+          
+            System.out.println("Commit: " + currentCommitSha);
+            System.out.println("Author: " + commit.getAuthor());
+            System.out.println("Date: " + formatUnixTimestamp(commit.getCommitter())); 
+            System.out.println("\n    " + commit.getMessage());
+            System.out.println();
+
+            
+            if (commit.getParentShas().isEmpty()) {
+                break; 
+            }
+            currentCommitSha = commit.getParentShas().get(0); 
+        }
+    }
+
+    private String formatUnixTimestamp(String committerLine) {
+        // Extract the timestamp from the committer line (e.g., "committer Name <email> 1699119735 +0000")
+        String[] parts = committerLine.split(" ");
+        if (parts.length >= 3) {
+            long timestamp = Long.parseLong(parts[parts.length - 2]);
+            return new java.util.Date(timestamp * 1000L).toString();
+        }
+        return "Unknown date";
+    }
+
+
+}
+
+```
+
 
 
 
