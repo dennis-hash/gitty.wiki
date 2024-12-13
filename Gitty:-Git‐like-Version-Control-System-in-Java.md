@@ -72,7 +72,10 @@ The following diagram illustrates the architecture and data flow between the thr
 - **Java SE Utils hashing algorithms**
 
 ## Core Components
-### Main class and Command execution
+
+### Main class
+The `Main` class serves as the entry point for our application. It uses a command pattern to execute different Git-like operations based on user input:
+
 ```java
 public class Main {
     public static void main(String[] args) throws IOException, NoSuchAlgorithmException {
@@ -188,49 +191,50 @@ public class Main {
 }
 
 ```
-### Create Object
-### Create Object
-### Create Object
-The createObject method is a core utility for generating and storing blob, tree, and commit objects in Gitty's .gitty directory. These objects represent the fundamental building blocks of version control. Here's a brief overview:
+
+### Create Git Object (Tree, Blob, Commit)
+
+Blob: Represents the content of a file.
+Tree: Represents a directory structure and references blobs or other trees.
+Commit: Captures a snapshot of the repository and metadata like the parent commit, message, and author.
+
+The createObject method generates and stores blob, tree, and commit objects in the .gitty directory. 
+
+```java
+    public static String createObject(byte[] data, String objType, boolean write) throws IOException, NoSuchAlgorithmException {
+        String header = objType + " " + data.length;
+        byte[] fullData = (header + "\0").getBytes(StandardCharsets.UTF_8);
+        fullData = concatenate(fullData, data);
+
+        String sha1 = HashUtils.computeSHA1(fullData);
+
+        if (write) {
+            String path = ".gitty/objects/" + sha1.substring(0, 2) + "/" + sha1.substring(2);
+            File file = new File(path);
+            file.getParentFile().mkdirs();
+
+            try (FileOutputStream fos = new FileOutputStream(file)) {
+                try (DeflaterOutputStream dos = new DeflaterOutputStream(fos, new Deflater(Deflater.DEFAULT_COMPRESSION))) {
+                    dos.write(fullData);
+                }
+            }
+        }
+
+        return sha1;
+    }
+```
 
 
-### Staging Area 
+### Staging  
 
-Staging is a critical step in version control systems like Git. It acts as an intermediate area where changes are prepared before committing them to the repository's history.
+Staging acts as an intermediate area where changes are prepared before committing them to the repository's history.
+
+The staging area (or index) tracks changes (added, modified, or deleted files) ready for commit, allowing users to organize and review updates before finalizing them. It is needed to manage partial commits, ensure only intended changes are committed, and reduce errors by providing a review step before changes are permanently added.
 
 ---
-
-### What It Is
-- A **staging area** (or index) keeps track of changes (added, modified, or deleted files) that are ready to be committed.
-- It enables users to organize and review updates before they are finalized.
-
----
-
-### Why We Need It
-- To manage **partial commits**, allowing users to commit specific changes from a file or a set of files.
-- To ensure that only **intended changes** are included in the commit.
-- To **reduce errors** by providing a way to review changes before adding them permanently.
-
----
-
-### Code Overview: `IndexManager`
-The `IndexManager` class facilitates managing the `.gitty/index` file, which serves as the staging area. It enables adding files to the index, reading existing entries, and writing updates to the index file.
-
----
-
-### Methods
 
 #### 1. `addFilesToIndex(List<File> files)`
-- **Purpose**: Adds specified files to the staging area by creating blob objects for them and updating their metadata in the index.
-
-- **Key Steps**:
-  1. Reads the current index entries (`readIndex()`).
-  2. Creates a map of existing entries for quick lookup.
-  3. For each file:
-     - Reads the file's content.
-     - Creates a blob object using `createObject`.
-     - Updates or adds the file's entry in the index.
-  4. Writes updated entries back to the index (`writeIndex()`).
+- Adds specified files to the staging area by creating blob objects for them and updating their metadata in the index.
 
 ```java
 public void addFilesToIndex(List<File> files) throws IOException, NoSuchAlgorithmException {
@@ -273,15 +277,8 @@ public void addFilesToIndex(List<File> files) throws IOException, NoSuchAlgorith
 ---
 
 #### 2. `readIndex()`
-- **Purpose**: Reads and parses the `.gitty/index` file, returning a list of `IndexEntry` objects representing the staged files.
+- Reads and parses the `.gitty/index` file, returning a list of `IndexEntry` objects representing the staged files.
 
-- **Key Steps**:
-  1. Validates the index file's checksum to ensure integrity.
-  2. Parses the header (signature, version, and entry count).
-  3. Iterates through and decodes each entry:
-     - Reads metadata (e.g., size, SHA-1 hash) and file paths.
-     - Skips padding for alignment.
-  4. Returns the list of index entries.
 ```java
 public List<IndexEntry> readIndex() throws IOException {
         File indexFile = new File(".gitty/index");
@@ -358,15 +355,7 @@ public List<IndexEntry> readIndex() throws IOException {
 ---
 
 #### 3. `writeIndex(List<IndexEntry> entries)`
-- **Purpose**: Writes the current state of the index to the `.gitty/index` file.
-
-- **Key Steps**:
-  1. Writes the header (signature, version, and entry count).
-  2. Iterates through each entry:
-     - Writes metadata (e.g., size, modified time, SHA-1 hash).
-     - Appends the file path and aligns entries with padding.
-  3. Computes and appends a checksum for data integrity.
-  4. Saves the byte data to the index file.
+- Writes the current state of the index to the `.gitty/index` file.
 
 ```java
     private void writeIndex(List<IndexEntry> entries) throws IOException {
@@ -416,45 +405,19 @@ public List<IndexEntry> readIndex() throws IOException {
 ```
 ## Tree object
 
-The `TreeManager` class is responsible for managing tree objects in gitty. It creates, reads, and compares tree objects to track file and directory structures in a repository.
-
 A **tree** represents the hierarchical structure of files and directories in a repository. Each entry in a tree is either:
 - A **blob** (file), identified by its SHA1 hash and file mode (`100644`).
 - Another **tree** (subdirectory), identified by its SHA1 hash and tree mode (`040000`).
 
-
-## Key Methods
-
-### `createTreeObject(List<IndexEntry> entries)`
+#### `create Tree Object`
 Creates a tree object from a list of index entries (representing files and directories).
 
 1. Groups files by their directory structure.
 2. Recursively creates tree objects starting from the root directory.
 3. Returns the SHA1 hash of the created tree object.
 
-### `writeTree(Map<String, List<IndexEntry>> directoryMap, String currentDir)`
-Handles the recursive creation of tree objects:
-- Writes blobs (files) and subtrees (directories) to a tree content stream.
-- Calls `createObject()` to store the tree and compute its SHA1 hash.
-
-### `readTree(String treeSha)`
-Reads and parses a tree object by:
-1. Decompressing the object.
-2. Parsing the file/directory entries from the tree's content.
-3. Recursively processing nested trees for directories.
-4. Returns a map of file paths to their SHA1 hashes.
-
-### `compareTrees(String currentTreeSha, String parentTreeSha)`
-Compares two tree objects to detect changes:
-- **Added files**: Files in the current tree but not in the parent tree.
-- **Deleted files**: Files in the parent tree but not in the current tree.
-- **Modified files**: Files present in both trees but with different SHA1 hashes.
-
-Returns a map with keys `"added"`, `"deleted"`, `"modified"`, and `"modifiedShas"`.
 ```java
-public class TreeManager {
-    public String createTreeObject(List<IndexEntry> entries) throws IOException, NoSuchAlgorithmException {
-        // Step 1: Build directory map
+  public String createTreeObject(List<IndexEntry> entries) throws IOException, NoSuchAlgorithmException {
         Map<String, List<IndexEntry>> directoryMap = new HashMap<>();
         for (IndexEntry entry : entries) {
             String path = entry.getPath();
@@ -463,23 +426,29 @@ public class TreeManager {
             directoryMap.computeIfAbsent(directory, k -> new ArrayList<>()).add(entry);
         }
 
-        
+        // Recursively create tree objects starting from the root
         return writeTree(directoryMap, "");
     }
+```
 
+#### `writeTree(Map<String, List<IndexEntry>> directoryMap, String currentDir)`
+Handles the recursive creation of tree objects:
+- Writes blobs (files) and subtrees (directories) to a tree content stream.
+- Calls `createObject()` to store the tree and compute its SHA1 hash.
 
-    private String writeTree(Map<String, List<IndexEntry>> directoryMap, String currentDir) throws IOException, NoSuchAlgorithmException {
+```java
+ private String writeTree(Map<String, List<IndexEntry>> directoryMap, String currentDir) throws IOException, NoSuchAlgorithmException {
         ByteArrayOutputStream treeContent = new ByteArrayOutputStream();
         List<IndexEntry> entries = directoryMap.getOrDefault(currentDir, new ArrayList<>());
 
-        
+        // Add blobs (files) to the tree
         for (IndexEntry entry : entries) {
             String fileName = entry.getPath().substring(currentDir.length() + (currentDir.isEmpty() ? 0 : 1));
             treeContent.write(String.format("100644 %s\0", fileName).getBytes(StandardCharsets.UTF_8));
             treeContent.write(hexToRawBytes(entry.getSha1())); // Convert hex SHA1 to raw bytes
         }
 
-        
+        // Add subdirectories to the tree
         for (String dir : directoryMap.keySet()) {
             if (dir.startsWith(currentDir) && !dir.equals(currentDir)) {
                 // Process subdirectories
@@ -497,14 +466,24 @@ public class TreeManager {
         byte[] treeData = treeContent.toByteArray();
         return createObject(treeData, "tree", true);
     }
+```
 
+#### `readTree(String treeSha)`
+Reads and parses a tree object by:
+1. Decompressing the object.
+2. Parsing the file/directory entries from the tree's content.
+3. Recursively processing nested trees for directories.
+4. Returns a map of file paths to their SHA1 hashes.
+
+```java
     public Map<String, String> readTree(String treeSha) throws IOException {
         Map<String, String> treeEntries = new HashMap<>();
 
+        // Locate and decompress the tree object
         File objectFile = getObjectFile(treeSha);
         byte[] objectData = decompressObject(objectFile);
 
-        // Skip the header 
+        // Skip the header (e.g., "tree <size>\0")
         int headerEnd = 0;
         while (objectData[headerEnd] != 0) {
             headerEnd++;
@@ -523,7 +502,7 @@ public class TreeManager {
                 mode.append((char) b);
             }
 
-           
+            // Read the file or directory name
             StringBuilder name = new StringBuilder();
             while (true) {
                 int b = inputStream.read();
@@ -531,11 +510,12 @@ public class TreeManager {
                 name.append((char) b);
             }
 
-        
+            // Read the raw SHA1 (20 bytes)
             byte[] sha1Bytes = new byte[20];
             inputStream.read(sha1Bytes);
             String sha1 = rawBytesToHex(sha1Bytes);
 
+            // Skip the entry if it already exists in the map
             if (treeEntries.containsKey(name.toString())) {
                 continue; // Skip duplicate entries
             }
@@ -544,7 +524,7 @@ public class TreeManager {
                 // Directory entry (tree)
                 treeEntries.put(name.toString() + "/", sha1);
 
-                
+                // Recursive call to process nested trees
                 Map<String, String> subTreeEntries = readTree(sha1);
                 for (Map.Entry<String, String> entry : subTreeEntries.entrySet()) {
                     // Add entries with unique names
@@ -554,16 +534,13 @@ public class TreeManager {
                     }
                 }
             } else if (mode.toString().equals("100644")) {
-                // File entry (blob)
                 treeEntries.put(name.toString(), sha1);
             }
         }
         return treeEntries;
     }
-
-
-
-    public Map<String, List<String>> compareTrees(String currentTreeSha, String parentTreeSha) throws IOException {
+```java
+  public Map<String, List<String>> compareTrees(String currentTreeSha, String parentTreeSha) throws IOException {
         Map<String, String> currentTree = readTree(currentTreeSha);
         Map<String, String> parentTree = parentTreeSha != null ? readTree(parentTreeSha) : new HashMap<>();
 
@@ -573,7 +550,7 @@ public class TreeManager {
         List<String> modifiedFiles = new ArrayList<>();
         List<String> modifiedFilesShas = new ArrayList<>();
 
-        
+        // Detect added files
         for (String filePath : currentTree.keySet()) {
             if (!filePath.contains("/")){
                 if (!parentTree.containsKey(filePath)) {
@@ -598,7 +575,7 @@ public class TreeManager {
             }
         }
 
-       
+        // Prepare the changes map
         Map<String, List<String>> changes = new HashMap<>();
         changes.put("added", addedFiles);
         changes.put("deleted", deletedFiles);
@@ -608,45 +585,6 @@ public class TreeManager {
         return changes;
     }
 
-
-
-   
-    File getObjectFile(String sha) {
-        String dir = sha.substring(0, 2);
-        String file = sha.substring(2);
-        return new File(".gitty/objects/" + dir + "/" + file);
-    }
-    private String rawBytesToHex(byte[] sha1Bytes) {
-        StringBuilder hexString = new StringBuilder();
-        for (byte b : sha1Bytes) {
-            hexString.append(String.format("%02x", b));
-        }
-        return hexString.toString();
-    }
-
-    // Utility to decompress Git objects (zlib)
-    private byte[] decompressObject(File objectFile) throws IOException {
-        try (FileInputStream fis = new FileInputStream(objectFile);
-             InflaterInputStream inflater = new InflaterInputStream(fis);
-             ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
-            byte[] temp = new byte[1024];
-            int len;
-            while ((len = inflater.read(temp)) != -1) {
-                buffer.write(temp, 0, len);
-            }
-            return buffer.toByteArray();
-        }
-    }
-    private byte[] hexToRawBytes(String hex) {
-        int length = hex.length();
-        byte[] rawBytes = new byte[length / 2];
-        for (int i = 0; i < length; i += 2) {
-            rawBytes[i / 2] = (byte) ((Character.digit(hex.charAt(i), 16) << 4) + Character.digit(hex.charAt(i + 1), 16));
-        }
-        return rawBytes;
-    }
-
-}
 ```
 
 
