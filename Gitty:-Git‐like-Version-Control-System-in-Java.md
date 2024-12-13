@@ -1088,7 +1088,32 @@ public void diffBranches(String otherBranch) throws IOException {
 }
 ```
 
-# Testing
+# Testing 
+## Start up
+![Screenshot from 2024-12-13 20-38-55](https://github.com/user-attachments/assets/2a3407cb-85a0-4aaf-b3f1-6ba352c13726)
+
+## List commands `gitty --help`
+`gitty --help` list commands available
+![Screenshot from 2024-12-13 20-21-49](https://github.com/user-attachments/assets/60991d9b-71e8-4c0c-bab3-9103c8fc24bb)
+
+## Initialize repository 
+`gitty init` initializes the gitty repository: it create a .gitty folder and a .gittyignore  which includes files/folders not to be stagged.
+
+![Screenshot from 2024-12-13 20-41-55](https://github.com/user-attachments/assets/cb6c2be4-8145-4e2d-a951-9a94a62708d6)
+
+## Staging 
+`gitty add .` command adds the files in the working tree into the staging area(index file) and create blobs fore them in the .gitty folder.
+
+Right now there is no index file and the objects folder is empty.
+
+![Screenshot from 2024-12-13 20-48-27](https://github.com/user-attachments/assets/1ba1e48a-9cf5-4862-9df0-299d99a990ae)
+
+After creating a file `main.txt` and running `git add`, files in the working tree are staged into index file and blob objects for each file are created.
+[Screencast 2024-12-13 20:53:38.webm](https://github.com/user-attachments/assets/77245be6-6bda-4f73-a8b1-54f3c8665b2f)
+
+
+
+
 # Limitations
 
 
